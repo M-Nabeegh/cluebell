@@ -430,3 +430,100 @@ class NaturalRepairs(unittest.TestCase):
         self.call.respond("staff")
         self.call.respond("yes")
         self.assertNotEqual(self.call.desk.read(self.call.ref)["reported"].get("mark"), "star")
+
+class CallerControl(unittest.TestCase):
+    def setUp(self):
+        self.desk = Desk()
+        self.addCleanup(self.desk.close)
+
+    def report(self):
+        call = Call(self.desk)
+        call.respond("black backpack star library")
+        self.assertEqual(call.stage, "review")
+        return call
+
+    def test_end_overrides_uncertainty_and_conflicts(self):
+        for command in ("cancel", "stop", "hang up", "goodbye"):
+            for clue in ("I'm not sure it was a star", "black or blue", "no blue star"):
+                for phrase in (f"Please {command}, {clue}", f"{clue}, {command} please"):
+                    with self.subTest(phrase=phrase):
+                        call = self.report()
+                        call.respond(phrase, played=False)
+                        self.assertEqual(call.stage, "end")
+                        call.respond("yes")
+                        self.assertIsNone(call.ref)
+
+    def test_stated_call_or_report_overrides_clues(self):
+        for phrase in ("I’m not sure about a moon, please cancel my request",
+                       "black or blue, stop the call", "no blue star, hang up the phone",
+                       "please cancel my backpack at the bus stop"):
+            call = self.report()
+            call.respond(phrase)
+            self.assertEqual(call.stage, "end", phrase)
+
+    def test_negated_commands_do_not_end_call(self):
+        for phrase in ("please don't hang up", "do not stop", "I don't want to cancel",
+                       "Don't hang up yet", "I didn't mean to cancel", "I did not mean to stop"):
+            call = self.report()
+            call.respond(phrase)
+            self.assertNotEqual(call.stage, "end", phrase)
+            self.assertIsNone(call.ref)
+
+    def test_no_submission_after_direct_refusal(self):
+        for phrase in ("No, do not send it", "do not send it", "don't send it to the desk",
+                       "No, please don't file my black backpack", "I don't want to submit it",
+                       "No, I don't want you to send it", "yes wait don't send that", "Don’t save that."):
+            with self.subTest(phrase=phrase):
+                call = self.report()
+                call.respond(phrase)
+                for _ in range(2):
+                    call.respond("yes")
+                self.assertIsNone(call.ref)
+                self.assertEqual(call.stage, "end")
+        self.assertEqual(self.desk.db.execute("SELECT count(*) FROM cases").fetchone()[0], 0)
+
+    def test_repair_and_transit_stops_stay_open(self):
+        for phrase in ("stop, I mean blue", "cancel that, actually blue",
+                       "Stop, sorry, I meant blue", "Stop, no, I mean blue"):
+            call = self.report()
+            call.respond(phrase)
+            self.assertEqual(call.stage, "color")
+            call.respond("blue")
+            call.respond("yes")
+            self.assertEqual(self.desk.read(call.ref)["reported"]["color"], "blue")
+        for place in ("bus", "train"):
+            call = self.report()
+            call.respond(f"I left it at the {place} stop")
+            self.assertEqual(call.facts["place"], place)
+            self.assertEqual(call.stage, "review")
+
+    def test_stop_as_location(self):
+        for phrase in ("I left it at my stop", "at the library stop", "near our stop"):
+            call = self.report()
+            call.respond(phrase)
+            self.assertNotEqual(call.stage, "end", phrase)
+            self.assertIsNone(call.ref)
+
+    def test_named_request_after_receipt_requires_staff(self):
+        for phrase in ("Cancel my request", "please cancel the report"):
+            call = self.report()
+            call.respond("yes")
+            reference = call.ref
+            original = self.desk.read(reference)
+            reply = call.respond(phrase).lower()
+            self.assertIn("staff", reply)
+            self.assertIn("cancel", reply)
+            self.assertEqual(call.stage, "receipt")
+            self.assertEqual(call.ref, reference)
+            self.assertEqual(self.desk.read(reference), original)
+            call.respond("cancel")
+            self.assertEqual(call.stage, "end")
+
+    def test_explicit_end_after_receipt_preserves_original(self):
+        call = self.report()
+        call.respond("yes")
+        original = self.desk.read(call.ref)
+        self.assertIn("staff", call.respond("do not send it").lower())
+        call.respond("I can't remember a star, please hang up")
+        self.assertEqual(call.stage, "end")
+        self.assertEqual(self.desk.read(call.ref), original)

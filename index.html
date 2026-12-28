@@ -19,6 +19,9 @@ h1{font:normal clamp(38px,5vw,62px)/1 Georgia,serif;letter-spacing:-1.6px;margin
 section{display:grid;grid-template-columns:1.7fr 1fr;gap:32px}
 .console{background:var(--ink);border:1px solid var(--line);border-radius:18px;padding:22px;min-width:0}
 .bar{min-height:38px;border-bottom:1px solid var(--line);padding:0 0 13px}
+#micStatus{font-size:14px;color:var(--sand)}
+#micStatus:not(:empty){margin-bottom:10px}
+:focus-visible{outline:3px solid var(--gold);outline-offset:3px}
 #status{color:var(--lime);font-size:14px;font-weight:600}
 #bars{display:flex;gap:3px;align-items:center;height:24px}
 #bars b{display:block;background:var(--lime);height:4px;width:3px;border-radius:4px}
@@ -63,14 +66,15 @@ footer{margin:27px 0 10px;line-height:1.8;font-size:10px}
 <section>
   <div class="console">
     <div class="bar"><span id="status" role="status">Ready to try</span><div id="bars" aria-hidden="true"></div></div>
-    <div id="log" role="log" aria-label="Conversation"><div class="empty">
+    <div id="log" role="log" aria-label="Conversation" tabindex="0"><div class="empty">
       <strong>Six black bags. One tiny clue.</strong>
       <p>Hear a caller change their mind about a patch. Or try a call yourself with a made-up backpack, bottle or umbrella.</p>
       <p>Use made-up details only.</p>
     </div></div>
+    <div id="micStatus" role="status" aria-atomic="true"></div>
     <form id="form" hidden><input id="entry" aria-label="Type a reply" maxlength="180" autocomplete="off" placeholder="Type instead, or say ‘skip’"><button>Send</button></form>
     <div class="actions" id="start"><button id="play">▶ &nbsp; Play sample call</button><button class="secondary" id="free">Try it yourself</button></div>
-    <div class="actions" id="live" hidden><button id="mic">Turn mic on</button><button class="secondary" id="repeat">Repeat</button><button class="secondary" id="hang">End call</button></div>
+    <div class="actions" id="live" hidden><button id="mic" aria-describedby="micStatus">Turn mic on</button><button class="secondary" id="repeat">Repeat</button><button class="secondary" id="hang">End call</button></div>
   </div>
   <aside>
     <div class="row"><small>Lost &amp; found</small><small class="stamp">Staff check</small></div>
@@ -85,6 +89,7 @@ footer{margin:27px 0 10px;line-height:1.8;font-size:10px}
 <script>
 const el=id=>document.getElementById(id), sid='local';
 let ctx, socket, demo=false, nextTime=0, clipIndex=0, mic, node, micSource;
+let call, micRequest;
 const voices=new Set(), scheduled=new Set();
 const labels={kind:'Item',color:'Color',mark:'Pattern',place:'Last seen',feature:'Detail'};
 function showFacts(facts={},ref){
@@ -98,7 +103,9 @@ function showFacts(facts={},ref){
 }
 showFacts();
 for(let i=0;i<23;i++){const b=document.createElement('b');b.style.setProperty('--d',(-Math.sin(i*8)*2)+'s');b.style.setProperty('--h',(17+Math.cos(i*3)*6)+'px');el('bars').append(b)}
-function status(text,active=false){el('status').textContent=text;el('bars').classList.toggle('active',active)}
+function status(text,active=false){
+  if(el('status').textContent!==text)el('status').textContent=text;
+  el('bars').classList.toggle('active',active)}
 function line(name,words){
   let div=document.createElement('div'),who=document.createElement('span');
   who.textContent=name;who.className='who';div.className='entry'+(name==='Cluebell'?'':' caller');
@@ -136,14 +143,21 @@ function media(bytes){
 }
 async function caller(){
   const connection=socket;
-  const response=await fetch('/sample/'+clipIndex++);
-  if(socket!==connection||connection.readyState!==1)return;
-  const clip=new Uint8Array(await response.arrayBuffer());
+  let clip;
+  try{
+    const response=await fetch('/sample/'+clipIndex++);
+    if(!response.ok)throw new Error('Sample unavailable');
+    clip=new Uint8Array(await response.arrayBuffer());
+  }catch{
+    if(socket===connection)finish('Sample unavailable • try again');
+    return;
+  }
+  if(socket!==connection||connection.readyState!==WebSocket.OPEN)return;
   clearAudio();play(clip);status('Sample caller speaking',true);
   for(let i=0;i<clip.length;i+=640)later(()=>media(clip.subarray(i,i+640)),i/8);
 }
 function handle(m){
-  if(m.event==='clear'){clearAudio();status('Listening',true)}
+  if(m.event==='clear'){clearAudio();status(mic?'Listening':'Your turn',!!mic)}
   if(m.event==='view'){
     if(m.heard!==null)line(demo?'Sample caller':'You',m.heard);
     line('Cluebell',m.reply);showFacts(m.facts,m.ref); status('Preparing reply');
@@ -159,20 +173,42 @@ function handle(m){
     later(acknowledge,Math.max(0,nextTime-ctx.currentTime)*1000+60);
   }
 }
-function silenceMic(){
+function silenceMic(message=''){
+  // Permission can resolve long after cancellation, even in a different call.
+  micRequest=null;
+  if(node)node.onaudioprocess=null;
   mic?.getTracks().forEach(t=>t.stop());node?.disconnect();micSource?.disconnect();
-  mic=node=micSource=null; el('mic').textContent='Turn mic on';
+  mic=node=micSource=null;
+  el('mic').textContent='Turn mic on';
+  el('micStatus').textContent=message;
+}
+function stopInput(message){
+  const wasOn=!!mic;
+  silenceMic(message);
+  if(wasOn)media(new Uint8Array(4800).fill(255)); // End a partial utterance with silence.
+  if(el('status').textContent==='Listening')status('Your turn');
 }
 async function toggleMic(){
-  if(mic){silenceMic();media(new Uint8Array(4800).fill(255));status('Mic off');return}
+  if(micRequest){stopInput('Mic off • type a reply or turn it on again');return}
   const connection=socket;
+  if(connection?.readyState!==WebSocket.OPEN || demo)return;
+  const request=micRequest={};
+  const current=()=>request===micRequest && connection===socket && connection.readyState===WebSocket.OPEN;
+  el('mic').textContent='Cancel mic';
+  el('micStatus').textContent='Waiting for mic permission • you can still type';
+  const unavailable=()=>{if(current())stopInput('Mic unavailable • type a reply or try again')};
   try{
     const input=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true}});
-    if(socket!==connection||connection.readyState!==1){input.getTracks().forEach(t=>t.stop());return}
+    if(!current()){input.getTracks().forEach(t=>t.stop());return}
     mic=input;
+    const track=input.getAudioTracks()[0];
+    if(!track || track.muted || track.readyState!=='live'){unavailable();return}
+    track.addEventListener('ended',unavailable,{once:true});
+    track.addEventListener('mute',unavailable,{once:true});
     micSource=ctx.createMediaStreamSource(input);
     node=ctx.createScriptProcessor(2048,1,1);
     node.onaudioprocess=e=>{
+      if(!current() || track.readyState!=='live' || track.muted)return;
       const a=e.inputBuffer.getChannelData(0),ratio=ctx.sampleRate/8000,out=new Uint8Array(Math.floor(a.length/ratio));
       for(let i=0;i<out.length;i++){
         let sum=0,lo=Math.floor(i*ratio),hi=Math.floor((i+1)*ratio);
@@ -181,45 +217,54 @@ async function toggleMic(){
       media(out);
     };
     micSource.connect(node);node.connect(ctx.destination);
-    el('mic').textContent='Mute mic';status('Listening',true);
-  }catch{silenceMic();status('Mic unavailable • type below')}
+    el('mic').textContent='Turn mic off';
+    el('micStatus').textContent='Mic on • use made-up details only';
+    if(el('status').textContent==='Your turn')status('Listening',true);
+  }catch{unavailable()}
 }
 function enableReplies(ready){
   el('entry').disabled=el('form').querySelector('button').disabled=
     el('mic').disabled=el('repeat').disabled=!ready;
 }
 function finish(message){
+  if(!call)return;
+  clearTimeout(call.timeout);call=null;
   clearAudio();silenceMic();status(message);
+  socket?.close();socket=null;
   el('start').hidden=false;el('live').hidden=el('form').hidden=true;el('entry').value='';
+  el(demo?'play':'free').focus({preventScroll:true});
 }
 async function begin(automatic){
-  el('start').hidden=true;status('Connecting locally');
+  if(call)return;
+  const session=call={};
+  demo=automatic;clipIndex=0;
+  el('start').hidden=true;el('live').hidden=false;
+  el('repeat').hidden=el('mic').hidden=el('form').hidden=demo;
+  el('log').replaceChildren();showFacts();status('Connecting locally');
+  enableReplies(false);
+  el('hang').focus({preventScroll:true});
+  session.timeout=setTimeout(()=>finish('Could not connect • try again'),10000);
   try{
     ctx ||= new AudioContext();await ctx.resume();
+    if(session!==call)return;
     socket=new WebSocket('ws://'+location.host+'/stream');
   }catch{
-    finish('Could not start • try again');return;
+    if(session===call)finish('Could not start • try again');
+    return;
   }
-  demo=automatic;clipIndex=0;
-  el('live').hidden=false;
-  el('repeat').hidden=el('mic').hidden=el('form').hidden=demo;
-  el('log').replaceChildren();showFacts();
-  // Allow hang-up during the handshake, but only accept replies after start.
-  enableReplies(false);
-  const timeout=setTimeout(()=>socket.close(),10000);
   socket.onopen=()=>{
-    clearTimeout(timeout);
+    if(session!==call)return;
+    clearTimeout(session.timeout);
     send('start',{start:{streamSid:sid,mediaFormat:{encoding:'audio/x-mulaw',sampleRate:8000,channels:1}}});
     enableReplies(true);
+    if(!demo && document.activeElement===el('hang'))el('entry').focus({preventScroll:true});
   };
-  socket.onmessage=e=>handle(JSON.parse(e.data));
-  socket.onclose=e=>{
-    clearTimeout(timeout);
-    finish(e.wasClean?'Call ended':'Disconnected • try again');
-  };
+  socket.onmessage=e=>{if(session===call)handle(JSON.parse(e.data))};
+  socket.onclose=e=>{if(session===call)finish(e.wasClean?'Call ended':'Disconnected • try again')};
 }
 el('play').onclick=()=>begin(true);el('free').onclick=()=>begin(false);
-el('hang').onclick=()=>{clearAudio();silenceMic();socket.close()};
+el('hang').onclick=()=>finish('Call ended');
+window.addEventListener('pagehide',()=>finish('Call ended'));
 el('mic').onclick=toggleMic;el('repeat').onclick=()=>send('dtmf',{dtmf:{digit:'1'}});
 el('form').onsubmit=e=>{e.preventDefault();const text=el('entry').value.trim();if(text && socket?.readyState===WebSocket.OPEN){send('type',{text});el('entry').value=''}};
 </script>

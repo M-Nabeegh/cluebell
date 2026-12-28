@@ -107,6 +107,8 @@ YES = {"yes", "yeah", "yes please", "yes that is correct", "yeah that is correct
        "that is correct", "thats correct", "that is right", "yes thats correct"}
 MODEL = Intent(TRAINING)
 GRAMMAR = list(VOCAB.values()) + [a for a in ALIASES if a.isascii()] + [
+    "yes please", "no do not send it", "don't send it to the desk", "don't save that",
+    "please don't file it", "i don't want you to send that", "i don't want to submit it",
     "i lost a black backpack near the cafe", "i left my water bottle at the library",
     "there is a sticker on it", "it has a patch", "actually i mean a", "sorry i meant",
     "that's correct", "that is correct", "no there was a", "no at the",
@@ -187,18 +189,39 @@ def evidence(text):
     return values, negatives, skipped, uncertain
 
 
-def disputed_fields(text, claims, denied, facts, stop):
+WITHDRAW = re.compile(r"\b(?:do not|dont|never)(?: want(?: you)? to)? "
+                      r"(?:send|file|submit|save|forward|share)\b")
+COMMAND = r"(cancel|stop|hang up|goodbye|bye|end the call)\b"
+
+
+def call_command(text):
+    """Resolve direct instructions before conflicting evidence or model guesses."""
+    head = re.match(r"^(?:please )?" + COMMAND, text)
+    if head:
+        # A repair cue introduces a replacement, e.g. "stop, I mean blue".
+        repair = head[1] in ("cancel", "stop") and re.match(
+            r" (?:(?:that|sorry|no|wait) )*(?:actually|i mean|i meant|it was|it is|its|instead)\b", text[head.end():])
+        if not repair:
+            return "end"
+    tail = re.search(r"\b" + COMMAND + r"(?: (?:my |the |this )?(?:report|request|call|phone|it))?"
+                     r"(?: please| now| yet| thanks| thank you)*$", text)
+    if tail:
+        before = text[:tail.start()].strip()
+        if re.search(r"\b(?:dont|didnt|not|never)(?: want(?: you)? to| mean to| to)?$", before):
+            return "continue"
+        if tail[1] == "stop" and before:
+            previous = before.split()[-1]
+            if previous in ("my", "our", "your", "last", "next", "the", "a") or LOOKUP.get(previous) == "place":
+                return "continue"
+        return "end"
+    return "repair" if head else None
+
+
+def disputed_fields(text, claims, denied, facts, repair):
     """Stage an ambiguous edit as one unit. Never apply only part of it."""
     touched = set(claims) | set(denied)
-    if not touched:
-        return set()
-    if stop:
-        # A request to cancel the named report can end it. If there
-        # is additional evidence, ask whether the caller meant to edit.
-        suffix = text[stop.end():].strip()
-        noun = re.fullmatch(r"(?:my |the )?(\w+)", suffix)
-        if not (noun and noun[1] == facts.get("kind")):
-            return touched
+    if not touched or repair:
+        return touched
     if denied and (("unk" in text.split()) or (claims and len(touched) > 1)):
         return touched
     if text.startswith("no ") and denied:
@@ -304,8 +327,17 @@ class Call:
     def _reply(self, text):
         claims, denied, skipped, uncertain = evidence(text)
         text = normalize(text)
-        stop = re.match(r"^(?:please )?(cancel|stop|hang up|goodbye)\b", text)
-        if uncertain or disputed_fields(text, claims, denied, self.facts, stop):
+        command = call_command(text)
+        if command == "end" or WITHDRAW.search(text):
+            if self.ref and re.search(r"\bcancel (?:my |the |this )?(?:report|request)\b", text):
+                self.intent = "staff"
+                return "I can't cancel an existing request. Please ask staff at the desk. " + self.receipt()
+            if self.ref and command != "end":
+                self.intent = "staff"
+                return self.staff_correction()
+            self.intent = self.stage = "end"
+            return "Thanks for calling. Goodbye."
+        if uncertain or disputed_fields(text, claims, denied, self.facts, command == "repair"):
             if self.ref:
                 self.intent = "staff"
                 return self.staff_correction()
@@ -321,12 +353,10 @@ class Call:
             self.stage = self.next_question()
             self.intent = "clarify"
             return "Let's check one detail at a time. " + self.question() + " Or say skip."
-        if stop or text.endswith(" bye"):
-            intent = "end"
-        elif text in ("help", "staff", "repeat", "skip"):
+        if text in ("help", "staff", "repeat", "skip"):
             intent = text
         else:
-            intent = "describe" if claims or denied or skipped else MODEL.predict(text)
+            intent = "describe" if command or claims or denied or skipped else MODEL.predict(text)
         self.intent = intent
         if intent == "end":
             self.stage = "end"

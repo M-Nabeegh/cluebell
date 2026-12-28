@@ -33,3 +33,11 @@ PY
 The record should show `possible` as `None` and `status` as `needs staff verification`. The browser shows only the caller's description and reference. It has no connection to this second desk.
 
 For the full local protocol check, stop the demo with Ctrl+C and run `./run replay`. Inspect `artifacts/replay.json` for the corrected case and `artifacts/loopback.wav` for the speech exchange. These files come from a separate simulated call.
+
+## Withdraw a report
+
+Start a fresh call with **Try it yourself**. Type “black backpack moon library” and wait for the summary. Type “no, do not send it”. The call should end without a desk reference. Cancelling before confirmation leaves no report. Once you have received a reference, contact staff to change the report.
+
+## Try the microphone controls
+
+In a fresh call, choose **Turn mic on**. You can still type while the browser asks for permission. Choose **Cancel mic** to withdraw the request inside Cluebell. If your browser keeps showing its own prompt, dismiss it there too. You can also deny permission and continue typing. Use fictional details throughout.
