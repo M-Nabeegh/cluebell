@@ -31,7 +31,8 @@ section{display:grid;grid-template-columns:1.7fr 1fr;gap:32px}
 .empty{padding-top:18px}.empty p{max-width:93%;color:var(--muted)}.empty strong{font:26px Georgia,serif}
 button,input{font:inherit;font-size:15px;border-radius:10px;min-height:45px;min-width:0}
 button{cursor:pointer;background:var(--lime);border:1px solid transparent;color:var(--deep);font-weight:650;padding:8px 17px}
-button:hover{filter:brightness(1.1)}
+button:enabled:hover{filter:brightness(1.1)}
+button:disabled,input:disabled{opacity:.65;cursor:wait}
 .secondary{border-color:#6b8e8d;color:var(--sand);background:transparent}
 #hang{color:#ffad99;border-color:#ad7970}
 form,.actions{display:flex;gap:9px;flex-wrap:wrap}
@@ -183,22 +184,43 @@ async function toggleMic(){
     el('mic').textContent='Mute mic';status('Listening',true);
   }catch{silenceMic();status('Mic unavailable • type below')}
 }
+function enableReplies(ready){
+  el('entry').disabled=el('form').querySelector('button').disabled=
+    el('mic').disabled=el('repeat').disabled=!ready;
+}
+function finish(message){
+  clearAudio();silenceMic();status(message);
+  el('start').hidden=false;el('live').hidden=el('form').hidden=true;el('entry').value='';
+}
 async function begin(automatic){
-  ctx ||= new AudioContext();await ctx.resume();demo=automatic;clipIndex=0;
-  el('start').hidden=true;el('live').hidden=false;
+  el('start').hidden=true;status('Connecting locally');
+  try{
+    ctx ||= new AudioContext();await ctx.resume();
+    socket=new WebSocket('ws://'+location.host+'/stream');
+  }catch{
+    finish('Could not start • try again');return;
+  }
+  demo=automatic;clipIndex=0;
+  el('live').hidden=false;
   el('repeat').hidden=el('mic').hidden=el('form').hidden=demo;
-  el('log').replaceChildren();showFacts(); status('Connecting locally');
-  socket=new WebSocket('ws://'+location.host+'/stream');
-  socket.onopen=()=>send('start',{start:{streamSid:sid,mediaFormat:{encoding:'audio/x-mulaw',sampleRate:8000,channels:1}}});
+  el('log').replaceChildren();showFacts();
+  // Allow hang-up during the handshake, but only accept replies after start.
+  enableReplies(false);
+  const timeout=setTimeout(()=>socket.close(),10000);
+  socket.onopen=()=>{
+    clearTimeout(timeout);
+    send('start',{start:{streamSid:sid,mediaFormat:{encoding:'audio/x-mulaw',sampleRate:8000,channels:1}}});
+    enableReplies(true);
+  };
   socket.onmessage=e=>handle(JSON.parse(e.data));
   socket.onclose=e=>{
-    clearAudio();silenceMic();status(e.wasClean?'Call ended':'Disconnected • try again');
-    el('start').hidden=false;el('live').hidden=el('form').hidden=true;el('entry').value='';
+    clearTimeout(timeout);
+    finish(e.wasClean?'Call ended':'Disconnected • try again');
   };
 }
 el('play').onclick=()=>begin(true);el('free').onclick=()=>begin(false);
 el('hang').onclick=()=>{clearAudio();silenceMic();socket.close()};
 el('mic').onclick=toggleMic;el('repeat').onclick=()=>send('dtmf',{dtmf:{digit:'1'}});
-el('form').onsubmit=e=>{e.preventDefault();const text=el('entry').value.trim();if(text){send('type',{text});el('entry').value=''}};
+el('form').onsubmit=e=>{e.preventDefault();const text=el('entry').value.trim();if(text && socket?.readyState===WebSocket.OPEN){send('type',{text});el('entry').value=''}};
 </script>
 </html>
