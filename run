@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd -- "$(dirname -- "$0")"
+mkdir -p .tmp
+export MALLOC_ARENA_MAX=2 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 TMPDIR="$PWD/.tmp"
+case "${1:-}" in
+    demo|signed) exec .venv/bin/python server.py "$@" ;;
+    test) exec .venv/bin/python -m unittest -v ;;
+    replay) exec .venv/bin/python -u replay.py ;;
+    desk) exec .venv/bin/python desk.py "${2:?Supply a desk reference}" ;;
+    *) echo 'Usage: ./run demo | signed | test | replay | desk NUMBER' >&2; exit 2 ;;
+esac

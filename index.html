@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cluebell · Lost &amp; found</title>
+<style>
+:root{--ink:#102f33;--deep:#0b2629;--sand:#fcf5da;--lime:#dafa89;--muted:#b6ccc4;--line:#36575a;--gold:#ffce72}
+*{box-sizing:border-box}body{margin:0;background:var(--deep);color:#fff8e5;font:16px/1.45 system-ui,sans-serif}
+main{max-width:1080px;margin:auto;padding:30px 36px}
+header,.row,.bar,header div{display:flex;align-items:center;gap:12px}
+header,.row,.bar{justify-content:space-between}
+header{border-bottom:1px solid var(--line);padding-bottom:20px}
+.logo{font:700 32px Georgia,serif;letter-spacing:-1px}
+small,.tag,dt,footer,.who{font:600 11px/1.4 monospace;text-transform:uppercase;letter-spacing:1.45px}
+.tag,.who,footer{color:var(--muted)}
+.dot{width:9px;height:9px;border-radius:100%;background:var(--lime);display:inline-block}
+h1{font:normal clamp(38px,5vw,62px)/1 Georgia,serif;letter-spacing:-1.6px;margin:33px 0 12px}
+.subtitle{color:var(--muted);margin:0 0 27px}
+section{display:grid;grid-template-columns:1.7fr 1fr;gap:32px}
+.console{background:var(--ink);border:1px solid var(--line);border-radius:18px;padding:22px;min-width:0}
+.bar{min-height:38px;border-bottom:1px solid var(--line);padding:0 0 13px}
+#status{color:var(--lime);font-size:14px;font-weight:600}
+#bars{display:flex;gap:3px;align-items:center;height:24px}
+#bars b{display:block;background:var(--lime);height:4px;width:3px;border-radius:4px}
+#bars.active b{animation:v .65s ease-in-out infinite alternate;animation-delay:var(--d)}
+@keyframes v{to{height:var(--h)}}@media(prefers-reduced-motion:reduce){#bars.active b{animation:none}}
+#log{height:280px;overflow:auto;scrollbar-width:thin;padding:18px 12px 10px 0;margin-bottom:12px;overflow-wrap:anywhere}
+.entry{margin:0 0 16px;max-width:94%;font-size:17px}
+.who{margin-bottom:4px;display:block;color:var(--lime)}
+.caller{text-align:right;margin-left:auto}.caller .who{color:var(--gold)}
+.empty{padding-top:18px}.empty p{max-width:93%;color:var(--muted)}.empty strong{font:26px Georgia,serif}
+button,input{font:inherit;font-size:15px;border-radius:10px;min-height:45px;min-width:0}
+button{cursor:pointer;background:var(--lime);border:1px solid transparent;color:var(--deep);font-weight:650;padding:8px 17px}
+button:hover{filter:brightness(1.1)}
+.secondary{border-color:#6b8e8d;color:var(--sand);background:transparent}
+#hang{color:#ffad99;border-color:#ad7970}
+form,.actions{display:flex;gap:9px;flex-wrap:wrap}
+.actions button{flex:1}
+input{padding:10px 13px;flex:1;background:#0a292d;color:white;border:1px solid var(--line)}
+input::placeholder{color:#a7c1bf}
+form{margin:0 0 10px}form button{background:#3f6265;color:white}
+aside{background:var(--sand);color:var(--ink);padding:22px 25px 16px;position:relative;border-radius:12px;align-self:start}
+aside:after{content:"";position:absolute;bottom:-8px;left:0;right:0;height:13px;background:radial-gradient(circle at bottom,transparent 5px,var(--sand) 5.5px) 0 0 / 16px 14px}
+h2{font:normal 30px/1.15 Georgia,serif;margin:13px 0}
+dl,.stub{border-top:2px dotted #91a09a;padding-top:9px}
+dl>div{display:flex;align-items:center;justify-content:space-between;padding:9px 0;border-bottom:1px solid #dfd9c3}
+dt{color:#52665f}dd{margin:0;font-weight:650;text-transform:capitalize}
+.stub{position:relative}.stub:before,.stub:after{content:"";position:absolute;top:-12px;left:-36px;background:var(--deep);width:22px;height:22px;border-radius:50%}.stub:after{left:auto;right:-36px}
+#ref{font:600 33px monospace;letter-spacing:5px;display:block;margin:4px 0}
+aside p{margin:7px 0;font-size:14px}.stamp{border:1.5px solid #ad4425;color:#ad4425;padding:4px 8px;transform:rotate(-4deg);font-size:10px}
+footer{margin:27px 0 10px;line-height:1.8;font-size:10px}
+[hidden]{display:none!important}
+@media(max-width:770px){main{padding:18px}section{grid-template-columns:1fr;gap:18px}.console{padding:14px}header .tag{font-size:9px}.logo{font-size:26px}#log{height:248px}h1{margin-top:22px}.actions button{font-size:14px;padding:7px 9px}}
+</style>
+<main>
+<header>
+  <div class="logo"><svg width="35" height="36" viewBox="0 0 36 36" fill="none" stroke="#dafa89" stroke-width="2.6" stroke-linecap="round"><path d="M3 26h30M6 23a12 12 0 0 1 24 0M18 11V6M15 6h6M4 11l-2-2M32 11l2-2M6 30h24"/></svg>Cluebell</div>
+  <div class="tag"><i class="dot"></i> Local demo</div>
+</header>
+<h1>Lost something?</h1>
+<p class="subtitle">Describe it in your own words. Leave the final check to a person.</p>
+<section>
+  <div class="console">
+    <div class="bar"><span id="status" role="status">Ready to try</span><div id="bars" aria-hidden="true"></div></div>
+    <div id="log" role="log" aria-label="Conversation"><div class="empty">
+      <strong>Six black bags. One tiny clue.</strong>
+      <p>Hear a caller change their mind about a patch. Or try a call yourself with a made-up backpack, bottle or umbrella.</p>
+      <p>Use made-up details only.</p>
+    </div></div>
+    <form id="form" hidden><input id="entry" aria-label="Type a reply" maxlength="180" autocomplete="off" placeholder="Type instead, or say ‘skip’"><button>Send</button></form>
+    <div class="actions" id="start"><button id="play">▶ &nbsp; Play sample call</button><button class="secondary" id="free">Try it yourself</button></div>
+    <div class="actions" id="live" hidden><button id="mic">Turn mic on</button><button class="secondary" id="repeat">Repeat</button><button class="secondary" id="hang">End call</button></div>
+  </div>
+  <aside>
+    <div class="row"><small>Lost &amp; found</small><small class="stamp">Staff check</small></div>
+    <h2>Your description</h2>
+    <dl id="facts"></dl>
+    <div class="stub"><small>Desk reference</small><span id="ref">··· ···</span>
+      <p id="note"></p></div>
+  </aside>
+</section>
+<footer>Offline speech &nbsp; / &nbsp; Synthetic inventory &nbsp; / &nbsp; 8 kHz phone audio &nbsp; / &nbsp; No phone call placed</footer>
+</main>
+<script>
+const el=id=>document.getElementById(id), sid='local';
+let ctx, socket, demo=false, nextTime=0, clipIndex=0, mic, node, micSource;
+const voices=new Set(), scheduled=new Set();
+const labels={kind:'Item',color:'Color',mark:'Pattern',place:'Last seen',feature:'Detail'};
+function showFacts(facts={},ref){
+  el('facts').replaceChildren();
+  for(const [key,label] of Object.entries(labels)){
+    let item=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');
+    dt.textContent=label; dd.textContent=facts[key]||'—'; item.append(dt,dd);el('facts').append(item);
+  }
+  el('ref').textContent=ref?ref.slice(0,3)+' '+ref.slice(3):'··· ···';
+  el('note').textContent=ref?'Take this reference to the desk. Staff must still verify ownership in person.':'Only details you give appear here. Cluebell keeps the inventory private.';
+}
+showFacts();
+for(let i=0;i<23;i++){const b=document.createElement('b');b.style.setProperty('--d',(-Math.sin(i*8)*2)+'s');b.style.setProperty('--h',(17+Math.cos(i*3)*6)+'px');el('bars').append(b)}
+function status(text,active=false){el('status').textContent=text;el('bars').classList.toggle('active',active)}
+function line(name,words){
+  let div=document.createElement('div'),who=document.createElement('span');
+  who.textContent=name;who.className='who';div.className='entry'+(name==='Cluebell'?'':' caller');
+  div.append(who,document.createTextNode(words||'…'));el('log').append(div);el('log').scrollTop=el('log').scrollHeight;
+}
+function send(event,data={}){
+  if(socket?.readyState===1)socket.send(JSON.stringify({event,streamSid:sid,...data}));
+}
+function later(fn,ms){
+  const t=setTimeout(()=>{scheduled.delete(t);fn()},ms); scheduled.add(t);
+}
+function clearAudio(){
+  scheduled.forEach(clearTimeout);scheduled.clear();
+  voices.forEach(v=>{try{v.stop()}catch{}});voices.clear();nextTime=0;
+}
+function decode(u){
+  u=~u&255;
+  const n=(((u&15)*8+132)<<((u>>4)&7))-132;
+  return (u&128?-n:n)/32768;
+}
+function encode(x){
+  let n=Math.min(32635, Math.round(Math.abs(x)*32768))+132;
+  let e=Math.max(0,Math.floor(Math.log2(n))-7);
+  return (~((x<0?128:0)|(e<<4)|((n>>(e+3))&15)))&255;
+}
+function play(samples){
+  const buf=ctx.createBuffer(1,samples.length,8000),a=buf.getChannelData(0);
+  samples.forEach((v,i)=>a[i]=decode(v));
+  const src=ctx.createBufferSource();src.buffer=buf;src.connect(ctx.destination);
+  nextTime=Math.max(ctx.currentTime+.025,nextTime);src.start(nextTime);nextTime+=buf.duration;
+  voices.add(src);src.onended=()=>voices.delete(src);
+}
+function media(bytes){
+  send('media',{media:{track:'inbound',payload:btoa(String.fromCharCode(...bytes))}});
+}
+async function caller(){
+  const connection=socket;
+  const response=await fetch('/sample/'+clipIndex++);
+  if(socket!==connection||connection.readyState!==1)return;
+  const clip=new Uint8Array(await response.arrayBuffer());
+  clearAudio();play(clip);status('Sample caller speaking',true);
+  for(let i=0;i<clip.length;i+=640)later(()=>media(clip.subarray(i,i+640)),i/8);
+}
+function handle(m){
+  if(m.event==='clear'){clearAudio();status('Listening',true)}
+  if(m.event==='view'){
+    if(m.heard!==null)line(demo?'Sample caller':'You',m.heard);
+    line('Cluebell',m.reply);showFacts(m.facts,m.ref); status('Preparing reply');
+  }
+  if(m.event==='media'){status('Cluebell speaking',true);play(Uint8Array.from(atob(m.media.payload),c=>c.charCodeAt(0)))}
+  if(m.event==='mark'){
+    const acknowledge=()=>{
+      // AudioContext can pause even when the wall clock advances.
+      if(voices.size || ctx.currentTime<nextTime){later(acknowledge,35);return}
+      send('mark',{mark:m.mark});status(mic?'Listening':'Your turn',!!mic);
+      if(demo && clipIndex<6)caller();
+    };
+    later(acknowledge,Math.max(0,nextTime-ctx.currentTime)*1000+60);
+  }
+}
+function silenceMic(){
+  mic?.getTracks().forEach(t=>t.stop());node?.disconnect();micSource?.disconnect();
+  mic=node=micSource=null; el('mic').textContent='Turn mic on';
+}
+async function toggleMic(){
+  if(mic){silenceMic();media(new Uint8Array(4800).fill(255));status('Mic off');return}
+  const connection=socket;
+  try{
+    const input=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true}});
+    if(socket!==connection||connection.readyState!==1){input.getTracks().forEach(t=>t.stop());return}
+    mic=input;
+    micSource=ctx.createMediaStreamSource(input);
+    node=ctx.createScriptProcessor(2048,1,1);
+    node.onaudioprocess=e=>{
+      const a=e.inputBuffer.getChannelData(0),ratio=ctx.sampleRate/8000,out=new Uint8Array(Math.floor(a.length/ratio));
+      for(let i=0;i<out.length;i++){
+        let sum=0,lo=Math.floor(i*ratio),hi=Math.floor((i+1)*ratio);
+        for(let j=lo;j<hi;j++)sum+=a[j];out[i]=encode(sum/(hi-lo));
+      }
+      media(out);
+    };
+    micSource.connect(node);node.connect(ctx.destination);
+    el('mic').textContent='Mute mic';status('Listening',true);
+  }catch{silenceMic();status('Mic unavailable • type below')}
+}
+async function begin(automatic){
+  ctx ||= new AudioContext();await ctx.resume();demo=automatic;clipIndex=0;
+  el('start').hidden=true;el('live').hidden=false;
+  el('repeat').hidden=el('mic').hidden=el('form').hidden=demo;
+  el('log').replaceChildren();showFacts(); status('Connecting locally');
+  socket=new WebSocket('ws://'+location.host+'/stream');
+  socket.onopen=()=>send('start',{start:{streamSid:sid,mediaFormat:{encoding:'audio/x-mulaw',sampleRate:8000,channels:1}}});
+  socket.onmessage=e=>handle(JSON.parse(e.data));
+  socket.onclose=e=>{
+    clearAudio();silenceMic();status(e.wasClean?'Call ended':'Disconnected • try again');
+    el('start').hidden=false;el('live').hidden=el('form').hidden=true;el('entry').value='';
+  };
+}
+el('play').onclick=()=>begin(true);el('free').onclick=()=>begin(false);
+el('hang').onclick=()=>{clearAudio();silenceMic();socket.close()};
+el('mic').onclick=toggleMic;el('repeat').onclick=()=>send('dtmf',{dtmf:{digit:'1'}});
+el('form').onsubmit=e=>{e.preventDefault();const text=el('entry').value.trim();if(text){send('type',{text});el('entry').value=''}};
+</script>
+</html>

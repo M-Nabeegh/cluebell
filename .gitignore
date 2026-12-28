@@ -1,0 +1,8 @@
+.venv/
+.cache/
+.tmp/
+models/
+artifacts/
+*.sqlite*
+__pycache__/
+.env*

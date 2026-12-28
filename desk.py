@@ -1,0 +1,427 @@
+"""Cluebell's dialogue and verification desk. No network access or speech dependencies."""
+import json
+import math
+import re
+import secrets
+import sqlite3
+import time
+from collections import Counter, defaultdict
+from pathlib import Path
+
+# Deliberately confusable synthetic inventory. Staff must check evidence privately.
+ROWS = """
+A01 backpack black star library zipper
+A02 backpack black star cafe buckle
+A03 backpack black moon library buckle
+A04 backpack black moon cafe zipper
+A05 backpack black heart library zipper
+A06 backpack black heart cafe buckle
+A07 backpack blue star station zipper
+A08 backpack blue star library zipper
+A09 backpack blue star park buckle
+B01 bottle blue tree cafe straw
+B02 bottle blue flower cafe flip
+B03 bottle blue bird cafe twist
+B04 bottle red flower library twist
+B05 bottle red flower station straw
+U01 umbrella green stripes station hook
+U02 umbrella green dots station straight
+U03 umbrella green dots park hook
+U04 umbrella yellow stripes library straight
+"""
+FIELDS = ("kind", "color", "mark", "place", "feature")
+ITEMS = {key: dict(zip(FIELDS, values)) for key, *values in
+         (line.split() for line in ROWS.strip().splitlines())}
+VOCAB = {
+    "kind": "backpack bottle umbrella wallet keys suitcase phone laptop jacket",
+    "color": "black blue green yellow purple pink gray white orange brown red silver gold",
+    "mark": "moon star heart tree flower bird dots stripes sun cat dog circle triangle plain",
+    "place": "station library cafe park bus train hotel school airport theater museum",
+    "feature": "zipper buckle straw flip twist straight hook",
+}
+ALIASES = {"train station": "station", "bus station": "station", "back pack": "backpack", "rucksack": "backpack", "knapsack": "backpack",
+           "water bottle": "bottle", "coffee shop": "cafe", "café": "cafe",
+           "grey": "gray", "zip": "zipper", "stars": "star", "hearts": "heart",
+           "flowers": "flower", "striped": "stripes", "spotted": "dots",
+           "curved": "hook", "hooked": "hook", "screw": "twist", "navy": "blue"}
+LOOKUP = {value: field for field, words in VOCAB.items() for value in words.split()}
+QUESTIONS = {
+    "kind": "What did you lose?",
+    "color": "What was the main color?",
+    "mark": "What picture or pattern would you recognize on it?",
+    "place": "Where do you last remember having it?",
+}
+DETAIL = {"backpack": "How does the bag close?", "bottle": "What kind of lid was on it?",
+          "umbrella": "What shape was the handle?"}
+GREETING = "Hi, I'm Clue Bell, the lost and found AI. No personal details, please. What did you lose?"
+DIGITS = "zero one two three four five six seven eight nine".split()
+
+# Original tiny supervised corpus. The model handles paraphrases independently of
+# item matching, which must preserve hard negatives and remain auditable.
+TRAINING = {
+    "repeat": ["repeat", "repeat that", "say it again", "can you say that again",
+               "what was my number", "read the code again", "repeat the reference",
+               "i missed that", "one more time", "say it slower"],
+    "skip": ["skip", "pass", "i have no idea", "i am not sure", "i don't know",
+             "i can't remember", "i do not remember", "no clue", "i forgot", "can't recall"],
+    "help": ["help", "what can you do", "how does this work", "what do you mean",
+             "what should i say", "give me a hint", "tell me what you have", "list the items"],
+    "staff": ["staff", "a human please", "get me a person", "talk to the desk",
+              "i want to speak to someone", "can a person help", "manual review", "operator"],
+    "reset": ["start over", "begin again", "reset", "new item", "try from scratch",
+              "let's start again", "different item", "restart"],
+    "end": ["goodbye", "bye", "hang up", "stop", "end the call", "cancel", "no thanks", "i am done"],
+    "other": ["yes", "no", "hello", "no that's wrong", "i lost it", "my bag", "there was a sticker",
+              "i mean", "it's a", "wait actually", "it has", "sorry", "i left it near", "that is correct"]
+}
+
+def normalize(text):
+    text = text.replace("’", "'")
+    for source, target in ALIASES.items():
+        text = re.sub(r"\b" + source + r"\b", target, text.lower())
+    return " ".join(re.findall("[a-z]+", text.replace("'", "")))
+
+
+class Intent:
+    """Laplace-smoothed multinomial naive Bayes over words and adjacent pairs."""
+    @staticmethod
+    def tokens(text):
+        words = normalize(text).split()
+        return words + [a + "_" + b for a, b in zip(words, words[1:])]
+
+    def __init__(self, training):
+        self.counts = {k: Counter(t for ex in examples for t in self.tokens(ex))
+                       for k, examples in training.items()}
+        self.vocab = set().union(*self.counts.values())
+
+    def predict(self, text):
+        features = [w for w in self.tokens(text) if w in self.vocab]
+        scores = {k: sum(math.log((c[w]+0.2)/(c.total()+0.2*len(self.vocab)))
+                         for w in features) for k, c in self.counts.items()}
+        first, second = sorted(scores, key=scores.get, reverse=True)[:2]
+        return first if scores[first] - scores[second] > 1.0 else "other"
+
+
+YES = {"yes", "yeah", "yes please", "yes that is correct", "yeah that is correct",
+       "yes thats right", "yeah thats right", "yes correct", "correct", "thats right",
+       "that is correct", "thats correct", "that is right", "yes thats correct"}
+MODEL = Intent(TRAINING)
+GRAMMAR = list(VOCAB.values()) + [a for a in ALIASES if a.isascii()] + [
+    "i lost a black backpack near the cafe", "i left my water bottle at the library",
+    "there is a sticker on it", "it has a patch", "actually i mean a", "sorry i meant",
+    "that's correct", "that is correct", "no there was a", "no at the",
+    "i don't know the color but it has a", "or", "nor", "and", "i don't have a", "there was no", "there isn't a", "without a", "wasn't a", 
+    "there weren't any", "there aren't any", "hasn't got a", "there was no picture of a",
+    "it never had", "i didn't mean", "it doesn't have any", "i don't remember a",
+    "wait it was not", "no i was wrong", "yes that is correct", "yeah thats right",
+    "the main color is", "no", "yes", "correct", "yeah", "picture of a", "next to",
+    "no it is a", "the handle is", "a lid", "it closes with a", "outside by", "[unk]"
+] + [ex for samples in TRAINING.values() for ex in samples]
+
+
+def evidence(text):
+    """Extract explicit claims. A conflict needs a correction or clarification."""
+    values = defaultdict(set)
+    negatives = defaultdict(set)
+    negate = replace = False
+    skipped = set()
+    uncertain = defaultdict(set)
+    # A transcribed "no star" is a denial. Typed punctuation or a clause
+    # ("no, moon", "no it was a moon") explicitly introduces a correction.
+    text = re.sub(r"^\s*no[,!.]+\s*(?=\w)", "actually ", text, flags=re.I)
+    text = re.sub(r"\bsure[,!.]+", "sure but", text, flags=re.I)
+    clean = normalize(text)
+    # Negated sight of one's own missing item describes a loss, not
+    # denial of its attributes. Limit this exception to a named possession.
+    missing = re.match(r"^(?:i |we )?(?:havent|hadnt|have not|had not) "
+                       r"(?:seen|found|located) (?:my|our) (.+)$", clean)
+    if missing and any(LOOKUP.get(w) == "kind" for w in missing[1].split()):
+        clean = missing[1]
+    # Convert a negated depiction into an explicit denial so intervening
+    # modifiers trigger clarification instead of an affirmative claim.
+    clean = re.sub(r"\bno (?:picture|pattern|patch|sticker) of (?:an? |the )?", "without ", clean)
+    named = {"color": "color", "colour": "color", "picture": "mark", "pattern": "mark",
+             "location": "place", "place": "place", "lid": "feature", "handle": "feature"}
+    def omit(match):
+        if match[1] in named:
+            skipped.add(named[match[1]])
+            return " "
+        return " uncertain "
+    clean = re.sub(r"\b(?:dont|do not|cant|cannot) (?:know|remember|recall)(?: the)?"
+                   r"(?: (color|colour|picture|pattern|location|place|lid|handle))?\b", omit, clean)
+    words = clean.split()
+    doubtful = False
+    for index, word in enumerate(words):
+        next_word = words[index+1] if index+1 < len(words) else None
+        if word in ("but", "however", "actually", "instead"):
+            replace = word in ("actually", "instead")
+            doubtful = negate = False
+        elif word == "uncertain":
+            doubtful = True
+        elif word == "no":
+            # "no it was blue" is a repair. "no blue" could also be a denial.
+            negate = next_word in LOOKUP
+            if next_word in ("sticker", "patch", "pattern", "picture"):
+                skipped.add("mark")
+        elif word in ("not", "isnt", "wasnt", "arent", "werent", "hasnt", "havent", "hadnt",
+                      "without", "dont", "doesnt", "didnt", "never"):
+            negate = True
+        elif word in ("mean", "meant", "sorry") and not negate:
+            replace = True
+        elif word in LOOKUP:
+            key = LOOKUP[word]
+            if doubtful:
+                uncertain[key].add(word)
+            elif negate:
+                negatives[key].add(word)
+            else:
+                if replace:
+                    values[key].clear()
+                values[key].add(word)
+            replace = False
+            negate = negate and next_word in ("or", "and", "nor")
+        elif negate and word not in ("a", "an", "the", "have", "at", "in", "near", "or", "and", "nor"):
+            # Complex negative verb phrases are intentionally out of scope.
+            doubtful = True
+            negate = False
+    return values, negatives, skipped, uncertain
+
+
+def disputed_fields(text, claims, denied, facts, stop):
+    """Stage an ambiguous edit as one unit. Never apply only part of it."""
+    touched = set(claims) | set(denied)
+    if not touched:
+        return set()
+    if stop:
+        # A request to cancel the named report can end it. If there
+        # is additional evidence, ask whether the caller meant to edit.
+        suffix = text[stop.end():].strip()
+        noun = re.fullmatch(r"(?:my |the )?(\w+)", suffix)
+        if not (noun and noun[1] == facts.get("kind")):
+            return touched
+    if denied and (("unk" in text.split()) or (claims and len(touched) > 1)):
+        return touched
+    if text.startswith("no ") and denied:
+        for field, values in denied.items():
+            if field in facts and facts[field] not in values:
+                return touched
+    return set()
+
+
+class Desk:
+    """Separate, local staff workflow. A reference is a locator, never proof."""
+    def __init__(self, path=":memory:"):
+        self.db = sqlite3.connect(path)
+        self.db.execute("CREATE TABLE IF NOT EXISTS cases (ref TEXT PRIMARY KEY, expires INTEGER, facts TEXT, possible TEXT)")
+
+    def purge(self):
+        with self.db:
+            self.db.execute("DELETE FROM cases WHERE expires<=?", (int(time.time()),))
+
+    def save(self, facts, possible):
+        self.purge()
+        with self.db:
+            for _ in range(10):
+                code = str(100000 + secrets.randbelow(900000))
+                if self.db.execute("INSERT OR IGNORE INTO cases VALUES(?,?,?,?)",
+                                   (code, int(time.time())+86400, json.dumps(facts), possible)).rowcount:
+                    return code
+        raise RuntimeError("No available reference")
+
+    def read(self, ref):
+        self.purge()
+        row = self.db.execute("SELECT facts, possible FROM cases WHERE ref=?", (ref,)).fetchone()
+        return {"reported": json.loads(row[0]), "possible": row[1], "status": "needs staff verification"} if row else None
+
+    def close(self):
+        self.db.close()
+
+
+class Call:
+    def __init__(self, desk):
+        self.desk = desk
+        self.facts = {}
+        self.skipped = set()
+        self.blocked = set()
+        self.disputed = set()
+        self.stage = "kind"
+        self.last = GREETING
+        self.ref = None
+        self.intent = "welcome"
+        self.summary = None
+
+    @property
+    def matches(self):
+        return [code for code, row in ITEMS.items() if
+                all(row[f] == v for f, v in self.facts.items())]
+
+    def next_question(self):
+        for field in FIELDS:
+            if field in self.disputed:
+                return field
+        pool = self.matches
+        if "kind" not in self.facts:
+            return "kind"
+        if self.facts["kind"] not in DETAIL or "manual" in self.blocked:
+            return "review"
+        if len(self.facts) >= 4 and "mark" in self.facts:
+            return "review"
+
+        def entropy(field):
+            counts = Counter(ITEMS[key][field] for key in pool)
+            return sum(-n/len(pool)*math.log2(n/len(pool)) for n in counts.values())
+
+        choices = [f for f in ("mark", "place", "color", "feature")
+                   if f not in self.facts and f not in self.skipped and f not in self.blocked]
+        return max(choices, key=entropy) if choices else "review"
+
+    def review(self):
+        if self.disputed:
+            # A manual fallback must omit every disputed detail.
+            for field in self.disputed:
+                self.facts.pop(field, None)
+            self.disputed.clear()
+        self.stage = "review"
+        summary = ", ".join(self.facts[k] for k in FIELDS if k in self.facts)
+        if summary:
+            self.summary = "I heard " + summary + ". Shall I send that to the desk? Say yes, or correct me."
+        else:
+            self.summary = "I can leave a general request for staff. Say yes, or describe your item."
+        return self.summary
+
+    def respond(self, text, *, played=True):
+        if self.stage == "end":
+            return self.last
+        # The socket enforces the wall-clock limit. No turn budget can
+        # expire between a readback and consent, or during receipt replay.
+        if self.stage == "review" and normalize(text) in YES and (not played or self.last != self.summary):
+            self.summary = "Please wait until I finish reading, then say yes. " + self.review()
+            self.last = self.summary
+        else:
+            self.last = self._reply(text)
+        return self.last
+
+    def _reply(self, text):
+        claims, denied, skipped, uncertain = evidence(text)
+        text = normalize(text)
+        stop = re.match(r"^(?:please )?(cancel|stop|hang up|goodbye)\b", text)
+        if uncertain or disputed_fields(text, claims, denied, self.facts, stop):
+            if self.ref:
+                self.intent = "staff"
+                return self.staff_correction()
+            # Treat this utterance as a single pending edit. Remove any
+            # explicitly disputed value, preserve unrelated evidence, and
+            # require one new answer per field before enabling a read-back.
+            touched = set(claims) | set(denied) | set(uncertain) | skipped
+            self.disputed.update(touched)
+            self.blocked.update(touched)
+            for field in touched:
+                if self.facts.get(field) in (uncertain.get(field, set()) | denied.get(field, set())):
+                    self.facts.pop(field, None)
+            self.stage = self.next_question()
+            self.intent = "clarify"
+            return "Let's check one detail at a time. " + self.question() + " Or say skip."
+        if stop or text.endswith(" bye"):
+            intent = "end"
+        elif text in ("help", "staff", "repeat", "skip"):
+            intent = text
+        else:
+            intent = "describe" if claims or denied or skipped else MODEL.predict(text)
+        self.intent = intent
+        if intent == "end":
+            self.stage = "end"
+            return "Thanks for calling. Goodbye."
+        if intent == "repeat":
+            return self.last
+        if self.ref:
+            return self.staff_correction()
+        if intent == "reset":
+            self.__init__(self.desk)
+            return "Starting fresh. What did you lose?"
+        if intent == "help":
+            return "Describe it in your own words. I keep found items private. You can say skip, repeat, or staff."
+        if intent == "staff":
+            self.blocked.add("manual")
+            return self.review()
+        if self.stage == "review" and text in YES:
+            options = self.matches
+            strong = not self.blocked and len(options) == 1 and len(self.facts) >= 4 and "mark" in self.facts and "kind" in self.facts
+            self.ref = self.desk.save(self.facts, options[0] if strong else None)
+            self.stage = "receipt"
+            return self.receipt()
+        if self.stage == "review" and (text.startswith("no") or "wrong" in text) and not claims and not denied:
+            return "What should I change? Or say start over."
+        if intent == "skip":
+            if self.stage in FIELDS:
+                self.skipped.add(self.stage)
+                if self.stage in self.disputed:
+                    self.facts.pop(self.stage, None)
+                    self.disputed.remove(self.stage)
+            if self.stage in ("kind", "review"):
+                self.blocked.add("manual")
+                return self.review()
+        elif not claims and not denied and not skipped:
+            if self.stage == "review":
+                return self.review()
+            return "I missed that. " + self.question() + " Or say skip."
+
+        old_kind = self.facts.get("kind")
+        changed_kind = old_kind and (
+            old_kind in denied.get("kind", set()) or
+            "kind" in claims and claims["kind"] != {old_kind}
+        )
+        if changed_kind:
+            self.facts.clear()
+            self.skipped.clear()
+            self.blocked.clear()
+            self.disputed.clear()
+        for field in skipped:
+            self.disputed.discard(field)
+            self.facts.pop(field, None)
+            self.skipped.add(field)
+        for field, values in denied.items():
+            if self.facts.get(field) in values or field not in claims and field not in self.facts:
+                self.facts.pop(field, None)
+                self.blocked.add(field)
+        correction = bool(changed_kind)
+        conflict = None
+        for field, values in claims.items():
+            if len(values) != 1 or values & denied[field]:
+                self.facts.pop(field, None)
+                self.blocked.add(field)
+                conflict = conflict or field
+                continue
+            value = next(iter(values))
+            if field in self.facts and self.facts[field] != value:
+                correction = True
+            self.facts[field] = value
+            self.blocked.discard(field)
+            self.disputed.discard(field)
+            self.skipped.discard(field)
+        if conflict:
+            self.stage = conflict
+            return "I heard conflicting details. " + self.question()
+        prefix = "Thanks, I've changed that. " if correction else ""
+        self.stage = self.next_question()
+        if self.stage == "review":
+            self.summary = prefix + self.review()
+            return self.summary
+        return prefix + self.question()
+
+    def question(self):
+        return QUESTIONS.get(self.stage, DETAIL.get(self.facts.get("kind"), "What detail should I change?"))
+
+    def staff_correction(self):
+        return "Your request is already at the desk. Please tell staff what changed. " + self.receipt()
+
+    def receipt(self):
+        spoken = ", ".join(DIGITS[int(n)] for n in self.ref)
+        return ("Your desk reference is " + spoken + ". Staff must verify ownership in person. "
+                "Say repeat for the number, or goodbye.")
+
+
+if __name__ == "__main__":
+    import sys
+    desk = Desk(Path(__file__).with_name("desk.sqlite"))
+    print(desk.read(sys.argv[1]) or "Reference unavailable")
+    desk.close()
