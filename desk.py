@@ -43,7 +43,10 @@ ALIASES = {"train station": "station", "bus station": "station", "back pack": "b
            "water bottle": "bottle", "coffee shop": "cafe", "café": "cafe",
            "grey": "gray", "zip": "zipper", "stars": "star", "hearts": "heart",
            "flowers": "flower", "striped": "stripes", "spotted": "dots",
-           "curved": "hook", "hooked": "hook", "screw": "twist", "navy": "blue"}
+           "curved": "hook", "hooked": "hook", "screw": "twist", "navy": "blue",
+           # The bounded recognizer can hear "change" as the in-vocabulary
+           # pattern word "plain" in this otherwise impossible phrase.
+           "plain the color": "change the color"}
 LOOKUP = {value: field for field, words in VOCAB.items() for value in words.split()}
 QUESTIONS = {
     "kind": "What did you lose?",
@@ -53,6 +56,17 @@ QUESTIONS = {
 }
 DETAIL = {"backpack": "How does the bag close?", "bottle": "What kind of lid was on it?",
           "umbrella": "What shape was the handle?"}
+FIELD_LABELS = {"kind": "item", "color": "color", "mark": "pattern",
+                "place": "last-seen location", "feature": "detail"}
+# These requests are intentionally narrow. They let a caller reopen one clue
+# without treating a field name ("color", "location") as the clue itself.
+FIELD_TARGETS = {
+    "kind": r"(?:item|thing|object|type)",
+    "color": r"(?:color|colour)",
+    "mark": r"(?:pattern|picture|patch|sticker|symbol)",
+    "place": r"(?:place|location|last\s+seen|where(?:\s+i\s+(?:left|had|saw))?)",
+    "feature": r"(?:detail|lid|handle|closure)",
+}
 GREETING = "Hi, I'm Clue Bell, the lost and found AI. No personal details, please. What did you lose?"
 DIGITS = "zero one two three four five six seven eight nine".split()
 
@@ -102,13 +116,20 @@ class Intent:
         return first if scores[first] - scores[second] > 1.0 else "other"
 
 
-YES = {"yes", "yeah", "yes please", "yes that is correct", "yeah that is correct",
-       "yes thats right", "yeah thats right", "yes correct", "correct", "thats right",
-       "that is correct", "thats correct", "that is right", "yes thats correct"}
+YES = {"yes", "yeah", "yes please", "yeah please", "yes that is correct", "yeah that is correct",
+       "yes thats right", "yeah thats right", "yes correct", "yes thats correct"}
 MODEL = Intent(TRAINING)
 GRAMMAR = list(VOCAB.values()) + [a for a in ALIASES if a.isascii()] + [
     "yes please", "no do not send it", "don't send it to the desk", "don't save that",
     "please don't file it", "i don't want you to send that", "i don't want to submit it",
+    "i want to change the color", "i need to change the color", "can i change the color",
+    "i want to change the location", "the color is wrong", "the location is wrong",
+    "the pattern is wrong", "change where i last had it", "the item is wrong",
+    "a moon", "a star",
+    "i do not consent", "i don't consent", "i withdraw my consent", "withdraw my consent",
+    "incorrect", "that's incorrect", "that is incorrect", "no that's incorrect", "no that is incorrect",
+    "cancel my request", "cancel the report", "cancel my report",
+    "there was a laptop in it", "inside it", "it contained", "a red star",
     "i lost a black backpack near the cafe", "i left my water bottle at the library",
     "there is a sticker on it", "it has a patch", "actually i mean a", "sorry i meant",
     "that's correct", "that is correct", "no there was a", "no at the",
@@ -191,6 +212,7 @@ def evidence(text):
 
 WITHDRAW = re.compile(r"\b(?:do not|dont|never)(?: want(?: you)? to)? "
                       r"(?:send|file|submit|save|forward|share)\b")
+CONSENT_WITHDRAW = re.compile(r"\b(?:do not|dont) consent\b|\bwithdraw (?:my )?consent\b")
 COMMAND = r"(cancel|stop|hang up|goodbye|bye|end the call)\b"
 
 
@@ -215,6 +237,49 @@ def call_command(text):
                 return "continue"
         return "end"
     return "repair" if head else None
+
+
+def requested_fields(text):
+    """Return clue fields explicitly reopened by the caller.
+
+    A bare field word is not enough: callers can mention a location while
+    describing an item. Require a correction verb or an explicit "wrong"
+    phrase so ordinary clues keep their existing parsing behavior. The
+    negative guard prevents "don't change the color" from becoming an edit.
+    """
+    if re.search(r"\b(?:dont|do not|never|didnt mean to|did not mean to)(?: want(?: you)? to)? "
+                 r"(?:change|correct|fix|update|edit|replace|redo)\b", text):
+        return []
+    fields = []
+    request = r"\b(?:please\s+)?(?:(?:i|we)\s+(?:want|need|would\s+like)\s+to\s+|(?:can|could)\s+i\s+)?"
+    verbs = r"(?:change|fix|update|edit|replace|redo)"
+    for field, base in FIELD_TARGETS.items():
+        target = rf"(?:my\s+|the\s+)?{base}"
+        direct = rf"{request}{verbs}\s+{target}\b"
+        # "correct" is only a request when it is followed by an article;
+        # this avoids treating "that's the correct color" as an edit.
+        direct += rf"|{request}correct\s+(?:the|my)\s+{base}\b"
+        error = rf"\b{target}\s+(?:is|was|seems?)\s+(?:wrong|incorrect|not\s+right)\b"
+        error += rf"|\b(?:got|gave|said|reported)\s+{target}\s+wrong\b"
+        if re.search(direct, text) or re.search(error, text):
+            fields.append(field)
+
+    # "change the color and the pattern" has one verb but two targets.
+    # Once a correction request is found, include every named target after
+    # that verb so no stale clue survives the multi-field repair.
+    verb_match = re.search(r"\b(?:change|correct|fix|update|edit|replace|redo)\b", text)
+    if verb_match and fields:
+        suffix = text[verb_match.end():]
+        for field, base in FIELD_TARGETS.items():
+            if re.search(rf"\b(?:my\s+|the\s+)?{base}\b", suffix) and field not in fields:
+                fields.append(field)
+    return fields
+
+
+def requested_field(text):
+    """Compatibility helper for callers interested in the first field."""
+    fields = requested_fields(text)
+    return fields[0] if fields else None
 
 
 def disputed_fields(text, claims, denied, facts, repair):
@@ -328,15 +393,70 @@ class Call:
         claims, denied, skipped, uncertain = evidence(text)
         text = normalize(text)
         command = call_command(text)
-        if command == "end" or WITHDRAW.search(text):
-            if self.ref and re.search(r"\bcancel (?:my |the |this )?(?:report|request)\b", text):
+        if command == "end" or WITHDRAW.search(text) or CONSENT_WITHDRAW.search(text):
+            if self.ref and re.search(r"\bcancel (?:my |the |this )?", text):
                 self.intent = "staff"
-                return "I can't cancel an existing request. Please ask staff at the desk. " + self.receipt()
+                if re.search(r"\bcancel (?:my |the |this )?(?:report|request)\b", text):
+                    return "I can't cancel an existing request. Please ask staff at the desk. " + self.receipt()
+                return self.staff_correction()
             if self.ref and command != "end":
                 self.intent = "staff"
                 return self.staff_correction()
             self.intent = self.stage = "end"
             return "Thanks for calling. Goodbye."
+        # A color modifying the requested motif is not an item repaint.
+        # Limit this rule to a direct pattern answer, never a general edit.
+        if (self.stage == "mark" and set(claims) == {"mark", "color"} and
+                re.fullmatch(r"(?:(?:it has |it had |there is )?a )?\w+ \w+(?: on it)?", text) and
+                any(f"{color} {mark}" in text for color in claims["color"] for mark in claims["mark"])):
+            del claims["color"]
+        # A second object described as contents is not an item switch.
+        if (not self.ref and self.facts.get("kind") and claims.get("kind") and
+                self.facts["kind"] not in claims["kind"] and
+                re.search(r"\b(?:in it|inside it|it contained|in the bag|inside the bag|inside$)\b", text)):
+            self.intent = "clarify"
+            prefix = "I'll keep the " + self.facts["kind"] + " as the lost item. Please leave out the contents. "
+            if self.stage == "review":
+                self.summary = prefix + self.review()
+                return self.summary
+            return prefix + self.question()
+        targets = requested_fields(text)
+        # A field request without a replacement is a safe, explicit repair:
+        # clear just that clue and ask for it again. If a value is present in
+        # the same utterance ("change the color to blue"), normal evidence
+        # parsing below handles the replacement atomically instead.
+        if (targets and not (denied or skipped or uncertain) and
+                (len(targets) > 1 or not (set(targets) & set(claims)))):
+            if self.ref:
+                self.intent = "staff"
+                return self.staff_correction()
+            # Don't silently retain an old value when a request for one
+            # field also disputes a second. Recheck both in separate turns.
+            for field, values in claims.items():
+                if field not in targets and values != {self.facts.get(field)}:
+                    targets.append(field)
+            if "kind" in targets:
+                # A new item can invalidate every old clue. Start that
+                # description cleanly so stale facts cannot affect matching.
+                self.facts.clear()
+                self.skipped.clear()
+                self.blocked.clear()
+                self.disputed.clear()
+            else:
+                for target in targets:
+                    self.facts.pop(target, None)
+                    self.skipped.discard(target)
+                    self.blocked.discard(target)
+                    self.disputed.discard(target)
+            self.disputed.update(targets)
+            self.blocked.update(targets)
+            self.stage = self.next_question()
+            self.intent = "clarify"
+            if len(targets) == 1:
+                prompt = "Okay, let's revisit the " + FIELD_LABELS[targets[0]] + ". "
+            else:
+                prompt = "Okay, let's revisit those clues one at a time. "
+            return prompt + self.question() + " Or say skip."
         if uncertain or disputed_fields(text, claims, denied, self.facts, command == "repair"):
             if self.ref:
                 self.intent = "staff"
@@ -353,7 +473,9 @@ class Call:
             self.stage = self.next_question()
             self.intent = "clarify"
             return "Let's check one detail at a time. " + self.question() + " Or say skip."
-        if text in ("help", "staff", "repeat", "skip"):
+        if self.stage == "review" and text in YES:
+            intent = "confirm"
+        elif text in ("help", "staff", "repeat", "skip"):
             intent = text
         else:
             intent = "describe" if command or claims or denied or skipped else MODEL.predict(text)

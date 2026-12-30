@@ -2,7 +2,7 @@
 
 Six black backpacks are waiting at lost and found. Which question would help a caller identify theirs without reading the inventory aloud?
 
-Cluebell asks for a clue, lets the caller correct it and reads the description back. Only after confirmation does it save a request for staff. A six-digit reference locates that request. Staff still need to verify ownership in person.
+Cluebell asks for a clue, lets the caller correct it and reads the description back. It saves a request for staff only after the full read-back and an explicit affirmative such as “yes” or “yes please”. A bare “correct” prompts another read-back because speech recognition can confuse “incorrect” with “correct”. A six-digit reference locates that request. Staff still need to verify ownership in person.
 
 **Twilio Voice AI Hackathon · Track 1 · Local prototype.** The browser demo and signed Media Streams replay use fictional inventory. The replay runs real speech recognition and synthesis against a simulated Twilio peer on loopback. Live Twilio calls and carrier performance remain unverified.
 
@@ -24,11 +24,15 @@ Select **Try it yourself** to type or turn on the microphone. Use headphones and
 | I lost a black backpack. | Cluebell asks about the pattern. |
 | It has a star. | It asks where you last had it. |
 | Actually, a moon. At the library. | The receipt changes and Cluebell reads back the correction. |
-| That is correct. | Wait until the full read-back ends before confirming. A desk reference appears. |
+| I want to change the pattern. | Cluebell reopens only that clue, highlights it in the console and waits for a fresh answer. |
+| A heart. | Cluebell reads back a black backpack with a heart at the library. |
+| Yes, that is correct. | Wait until the full read-back ends before confirming. A desk reference appears. |
 | Repeat the number. | You hear the same reference again. |
 | Goodbye. | The session ends. |
 
 Try a blue backpack next. Cluebell asks about location first because all three blue bags share the same pattern. “Skip”, “help”, “repeat”, “start over”, “staff” and “cancel” are available. “Staff” requests manual review without connecting a live operator.
+
+If a read-back contains one wrong clue, say “I want to change the color”, “I want to change the location” or “the pattern is wrong”. The console clears and highlights that field; nothing is sent until the replacement is read back and confirmed. For example, say “I want to change the pattern”, then answer “a moon”. “Change the color to blue” remains a one-turn correction. “I don't consent” and “I withdraw my consent” end an unconfirmed call without creating a desk record.
 
 ## Verify the Twilio integration locally
 
@@ -62,7 +66,7 @@ This single-worker prototype limits sessions to five minutes. Short English desc
 
 ## Authorship and license
 
-OpenAI Codex agents authored and tested the implementation. Claude reviewed the work. The speech engines and models used by the application are listed in [Third-party components](THIRD_PARTY.md).
+OpenAI Codex agents authored and tested the implementation. Claude reviewed the code. DeepSeek suggested synthetic test phrases. The speech engines and models used by the application are listed in [Third-party components](THIRD_PARTY.md).
 
 SPDX-License-Identifier: GPL-3.0-or-later
 

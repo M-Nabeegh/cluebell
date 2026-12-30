@@ -84,6 +84,83 @@ class Dialogues(unittest.TestCase):
         self.assertEqual(self.desk.read(self.call.ref)["possible"], "A03")
         self.assertEqual(self.desk.db.execute("SELECT count(*) FROM cases").fetchone()[0], 1)
 
+    def test_explicit_field_repair_reopens_only_that_clue(self):
+        self.call.respond("black backpack star library")
+        reply = self.call.respond("I want to change the color")
+        self.assertIn("main color", reply)
+        self.assertEqual(self.call.stage, "color")
+        self.assertEqual(self.call.facts, {"kind": "backpack", "mark": "star", "place": "library"})
+        self.assertEqual(self.call.disputed, {"color"})
+        self.assertIsNone(self.call.ref)
+
+        self.call.respond("blue")
+        self.assertEqual(self.call.stage, "review")
+        self.assertEqual(self.call.facts["color"], "blue")
+        self.call.respond("yes")
+        self.assertEqual(self.desk.read(self.call.ref)["possible"], "A08")
+
+    def test_field_repair_with_value_stays_atomic(self):
+        self.call.respond("black backpack star library")
+        self.call.respond("change color to blue")
+        self.assertEqual(self.call.stage, "review")
+        self.assertEqual(self.call.facts["color"], "blue")
+        self.assertIsNone(self.call.ref)
+
+    def test_item_repair_clears_stale_clues(self):
+        self.call.respond("black backpack star library")
+        self.call.respond("the item is wrong")
+        self.assertEqual(self.call.stage, "kind")
+        self.assertEqual(self.call.facts, {})
+        self.call.respond("bottle")
+        self.assertEqual(self.call.facts, {"kind": "bottle"})
+
+    def test_field_request_guards_and_context(self):
+        for phrase in ("That's the correct color", "Don't change the color"):
+            call = Call(self.desk)
+            call.respond("black backpack star library")
+            original = call.facts.copy()
+            call.respond(phrase)
+            self.assertEqual(call.facts, original, phrase)
+            self.assertNotEqual(call.stage, "end", phrase)
+
+        call = Call(self.desk)
+        call.respond("black backpack star library")
+        call.respond("I want to change the color of my backpack")
+        self.assertEqual(call.stage, "color")
+        self.assertNotIn("color", call.facts)
+
+        # One bounded ASR confusion ("plain" for "change") still reaches
+        # the explicit repair path without treating plain as a pattern.
+        call = Call(self.desk)
+        call.respond("black backpack star library")
+        call.respond("can i plain the color")
+        self.assertEqual(call.stage, "color")
+        self.assertNotIn("color", call.facts)
+
+    def test_multi_field_request_clears_each_pending_clue(self):
+        self.call.respond("black backpack star library")
+        self.call.respond("change the color and the pattern")
+        self.assertEqual(self.call.stage, "color")
+        self.assertEqual(self.call.disputed, {"color", "mark"})
+        self.assertNotIn("color", self.call.facts)
+        self.assertNotIn("mark", self.call.facts)
+        self.call.respond("blue")
+        self.assertEqual(self.call.stage, "mark")
+        self.call.respond("a moon")
+        self.assertEqual(self.call.stage, "review")
+        self.assertEqual(self.call.facts["mark"], "moon")
+
+    def test_post_receipt_field_repair_stays_with_staff(self):
+        self.call.respond("black backpack star library")
+        self.call.respond("yes")
+        reference = self.call.ref
+        case = self.call.desk.read(reference)
+        reply = self.call.respond("change the color")
+        self.assertIn("staff", reply.lower())
+        self.assertEqual(self.call.stage, "receipt")
+        self.assertEqual(self.call.ref, reference)
+        self.assertEqual(self.call.desk.read(reference), case)
+
     def test_abstain_and_expire(self):
         self.call.respond("purple backpack heart library")
         self.call.respond("yes")
@@ -267,7 +344,18 @@ class NaturalRepairs(unittest.TestCase):
             c.respond(text,played=False)
             self.assertFalse(c.ref)
             c.respond(text,played=True)
+            self.assertFalse(c.ref)
+            c.respond("yes", played=True)
             self.assertTrue(c.ref)
+
+    def test_incorrect_never_confirms(self):
+        for text in ("incorrect", "that's incorrect", "that is incorrect"):
+            c = Call(self.call.desk)
+            c.respond("blue backpack star station")
+            c.respond(text, played=True)
+            self.assertFalse(c.ref, text)
+            c.respond("yes", played=True)
+            self.assertTrue(c.ref, text)
 
     def test_short_help(self):
         self.assertIn("skip", self.call.respond("help"))
@@ -442,6 +530,48 @@ class CallerControl(unittest.TestCase):
         self.assertEqual(call.stage, "review")
         return call
 
+    def test_pattern_color_does_not_replace_the_item_color(self):
+        call = Call(self.desk)
+        call.respond("black backpack")
+        self.assertEqual(call.stage, "mark")
+        call.respond("a red star")
+        self.assertEqual(call.facts["color"], "black")
+        self.assertEqual(call.facts["mark"], "star")
+
+    def test_contents_do_not_change_the_item_or_file_a_case(self):
+        call = self.report()
+        before = dict(call.facts)
+        reply = call.respond("there was a laptop in it")
+        self.assertEqual(call.facts, before)
+        self.assertIn("backpack", reply)
+        self.assertNotIn("laptop", reply)
+        self.assertIsNone(call.ref)
+        call.respond("actually I lost a laptop")
+        self.assertEqual(call.facts, {"kind": "laptop"})
+
+    def test_readback_after_contents_accepts_first_clear_confirmation(self):
+        call = self.report()
+        call.respond("there was a laptop inside")
+        self.assertEqual(call.facts["kind"], "backpack")
+        call.respond("yeah please")
+        self.assertEqual(self.desk.read(call.ref)["possible"], "A01")
+
+    def test_past_tense_motif(self):
+        call = Call(self.desk)
+        call.respond("black backpack")
+        call.respond("it had a red star")
+        self.assertEqual(call.facts["color"], "black")
+        self.assertEqual(call.facts["mark"], "star")
+
+    def test_multiple_edits_do_not_restore_an_invalidated_clue(self):
+        call = self.report()
+        call.respond("change the color, it has a moon")
+        self.assertNotIn("mark", call.facts)
+        call.respond("blue")
+        self.assertEqual(call.stage, "mark")
+        call.respond("moon")
+        self.assertEqual(call.facts["mark"], "moon")
+
     def test_end_overrides_uncertainty_and_conflicts(self):
         for command in ("cancel", "stop", "hang up", "goodbye"):
             for clue in ("I'm not sure it was a star", "black or blue", "no blue star"):
@@ -482,6 +612,25 @@ class CallerControl(unittest.TestCase):
                 self.assertEqual(call.stage, "end")
         self.assertEqual(self.desk.db.execute("SELECT count(*) FROM cases").fetchone()[0], 0)
 
+    def test_consent_withdrawal_ends_without_submission(self):
+        for phrase in ("I don't consent", "I do not consent", "I withdraw my consent"):
+            with self.subTest(phrase=phrase):
+                call = self.report()
+                reply = call.respond(phrase)
+                self.assertIn("goodbye", reply.lower())
+                self.assertEqual(call.stage, "end")
+                self.assertIsNone(call.ref)
+                call.respond("yes")
+                self.assertIsNone(call.ref)
+
+        # A correction that starts with the same discourse cue is still a
+        # clue, not a withdrawal of consent.
+        call = self.report()
+        call.respond("I changed my mind, it's blue")
+        self.assertNotEqual(call.stage, "end")
+        self.assertEqual(call.facts["color"], "blue")
+        self.assertIsNone(call.ref)
+
     def test_repair_and_transit_stops_stay_open(self):
         for phrase in ("stop, I mean blue", "cancel that, actually blue",
                        "Stop, sorry, I meant blue", "Stop, no, I mean blue"):
@@ -518,6 +667,17 @@ class CallerControl(unittest.TestCase):
             self.assertEqual(self.desk.read(reference), original)
             call.respond("cancel")
             self.assertEqual(call.stage, "end")
+
+    def test_unknown_cancel_target_after_receipt_requires_staff(self):
+        call = self.report()
+        call.respond("yes")
+        reference = call.ref
+        original = self.desk.read(reference)
+        reply = call.respond("cancel my repeat work")
+        self.assertIn("staff", reply.lower())
+        self.assertEqual(call.stage, "receipt")
+        self.assertEqual(call.ref, reference)
+        self.assertEqual(self.desk.read(reference), original)
 
     def test_explicit_end_after_receipt_preserves_original(self):
         call = self.report()

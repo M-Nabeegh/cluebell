@@ -48,6 +48,8 @@ aside:after{content:"";position:absolute;bottom:-8px;left:0;right:0;height:13px;
 h2{font:normal 30px/1.15 Georgia,serif;margin:13px 0}
 dl,.stub{border-top:2px dotted #91a09a;padding-top:9px}
 dl>div{display:flex;align-items:center;justify-content:space-between;padding:9px 0;border-bottom:1px solid #dfd9c3}
+dl>div.needs-answer{background:#ffe7a6;border-radius:8px;padding-left:8px;padding-right:8px}
+dl>div.needs-answer dd{color:#8c4a18}
 dt{color:#52665f}dd{margin:0;font-weight:650;text-transform:capitalize}
 .stub{position:relative}.stub:before,.stub:after{content:"";position:absolute;top:-12px;left:-36px;background:var(--deep);width:22px;height:22px;border-radius:50%}.stub:after{left:auto;right:-36px}
 #ref{font:600 33px monospace;letter-spacing:5px;display:block;margin:4px 0}
@@ -92,14 +94,18 @@ let ctx, socket, demo=false, nextTime=0, clipIndex=0, mic, node, micSource;
 let call, micRequest;
 const voices=new Set(), scheduled=new Set();
 const labels={kind:'Item',color:'Color',mark:'Pattern',place:'Last seen',feature:'Detail'};
-function showFacts(facts={},ref){
+function showFacts(facts={},ref,stage='',intent=''){
   el('facts').replaceChildren();
   for(const [key,label] of Object.entries(labels)){
     let item=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');
-    dt.textContent=label; dd.textContent=facts[key]||'—'; item.append(dt,dd);el('facts').append(item);
+    const needsAnswer=intent==='clarify' && stage===key;
+    dt.textContent=label; dd.textContent=needsAnswer?'Need your answer':(facts[key]||'—');
+    if(needsAnswer){item.className='needs-answer';dd.setAttribute('aria-label','Need your answer');}
+    item.append(dt,dd);el('facts').append(item);
   }
   el('ref').textContent=ref?ref.slice(0,3)+' '+ref.slice(3):'··· ···';
-  el('note').textContent=ref?'Take this reference to the desk. Staff must still verify ownership in person.':'Only details you give appear here. Cluebell keeps the inventory private.';
+  el('note').textContent=ref?'Take this reference to the desk. Staff must still verify ownership in person.':
+    (intent==='clarify'?'Highlighted clue needs a fresh answer. Nothing is sent until you confirm.':'Only details you give appear here. Cluebell keeps the inventory private.');
 }
 showFacts();
 for(let i=0;i<23;i++){const b=document.createElement('b');b.style.setProperty('--d',(-Math.sin(i*8)*2)+'s');b.style.setProperty('--h',(17+Math.cos(i*3)*6)+'px');el('bars').append(b)}
@@ -160,7 +166,8 @@ function handle(m){
   if(m.event==='clear'){clearAudio();status(mic?'Listening':'Your turn',!!mic)}
   if(m.event==='view'){
     if(m.heard!==null)line(demo?'Sample caller':'You',m.heard);
-    line('Cluebell',m.reply);showFacts(m.facts,m.ref); status('Preparing reply');
+    line('Cluebell',m.reply);showFacts(m.facts,m.ref,m.stage,m.intent);
+    status(m.intent==='clarify'?'Correction needed':'Preparing reply');
   }
   if(m.event==='media'){status('Cluebell speaking',true);play(Uint8Array.from(atob(m.media.payload),c=>c.charCodeAt(0)))}
   if(m.event==='mark'){

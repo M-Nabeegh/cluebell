@@ -14,6 +14,12 @@ Choose **Try it yourself**. Type “black backpack” and listen for a question 
 
 Start a fresh session. Send “black backpack moon library”. While the read-back is playing, send “yes”. The assistant should ask you to wait and repeat the description. Your desk reference stays blank until you confirm after playback ends.
 
+## Reopen one clue
+
+In a fresh session, type “black backpack star library” and wait for the summary. Type “I want to change the color”. The color row is highlighted and the old value is cleared and the reference stays blank. Type “blue”, wait for the new read-back, then type “yes”. The updated description can identify the fictional blue backpack at the library. You can also try “I want to change the location”, “the pattern is wrong” or “change where I last had it”. Answer the new question with a location or pattern as appropriate.
+
+To withdraw instead of correcting, type “I don't consent” while the summary is being read back. The call ends without saving. “I changed my mind, it's blue” is treated as a color correction and still requires confirmation.
+
 ## Check what staff would receive
 
 In a second terminal from the project directory, try an unmatched description. This uses an independent in-memory desk and simulates completed playback.
