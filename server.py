@@ -36,13 +36,17 @@ class Endpoint:
         self.active = bytearray()
         self.loud = self.quiet = 0
 
-    def feed(self, frame):
+    def feed(self, frame, *, after_mark=False):
         voiced = audioop.rms(audioop.ulaw2lin(frame, 2), 2) >= 380
         self.loud = self.loud + 1 if voiced else 0
         if not self.active:
-            self.lookback.append(frame)
+            self.lookback.append((frame, voiced and not after_mark))
             if self.loud >= 3:
-                self.active.extend(b"".join(self.lookback))
+                # An acknowledgement can arrive while collecting the three
+                # voiced frames needed for onset. Keep the audio for repairs,
+                # but never authorize a yes that began before the mark.
+                self.early = any(early for _, early in self.lookback)
+                self.active.extend(b"".join(data for data, _ in self.lookback))
                 self.lookback.clear()
                 return "onset", None
         else:
@@ -66,6 +70,7 @@ class Stream:
         self.index = 0
         self.endpoint = Endpoint()
         self.tail = b""
+        self.tail_before_mark = False
         self.playback = None
         self.confirmed_heard = False
 
@@ -107,8 +112,12 @@ class Stream:
         end = len(samples) // FRAME * FRAME
         self.tail = samples[end:]
         for i in range(0, end, FRAME):
-            signal, clip = self.endpoint.feed(samples[i:i+FRAME])
+            signal, clip = self.endpoint.feed(
+                samples[i:i+FRAME], after_mark=self.confirmed_heard and not self.tail_before_mark)
+            self.tail_before_mark = False
             if signal == "onset":
+                if self.endpoint.early:
+                    self.confirmed_heard = False
                 await self.interrupt()
             if signal == "turn":
                 heard = await self.infer("hear", clip, GRAMMAR)
@@ -135,6 +144,8 @@ class Stream:
             if self.mark and data["mark"]["name"] == self.mark:
                 self.mark = None
                 self.confirmed_heard = self.call.stage == "review" and self.call.last == self.call.summary
+                # A partial inbound frame can straddle the playback mark.
+                self.tail_before_mark = bool(self.tail)
                 if self.call.stage == "end":
                     await self.ws.close()
         elif event == "media":

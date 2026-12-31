@@ -120,6 +120,8 @@ YES = {"yes", "yeah", "yes please", "yeah please", "yes that is correct", "yeah 
        "yes thats right", "yeah thats right", "yes correct", "yes thats correct"}
 MODEL = Intent(TRAINING)
 GRAMMAR = list(VOCAB.values()) + [a for a in ALIASES if a.isascii()] + [
+    "just please", "guess please", "yes that isn't correct", "yeah that isn't correct",
+    "yes it isn't correct", "yeah it isn't correct", "yes that is not correct",
     "yes please", "no do not send it", "don't send it to the desk", "don't save that",
     "please don't file it", "i don't want you to send that", "i don't want to submit it",
     "i want to change the color", "i need to change the color", "can i change the color",
@@ -129,6 +131,8 @@ GRAMMAR = list(VOCAB.values()) + [a for a in ALIASES if a.isascii()] + [
     "i do not consent", "i don't consent", "i withdraw my consent", "withdraw my consent",
     "incorrect", "that's incorrect", "that is incorrect", "no that's incorrect", "no that is incorrect",
     "cancel my request", "cancel the report", "cancel my report",
+    "cancel that actually", "cancel that actually blue", "please cancel that actually",
+    "change the color of the item to blue", "change the color of my item to blue",
     "there was a laptop in it", "inside it", "it contained", "a red star",
     "i lost a black backpack near the cafe", "i left my water bottle at the library",
     "there is a sticker on it", "it has a patch", "actually i mean a", "sorry i meant",
@@ -220,9 +224,12 @@ def call_command(text):
     """Resolve direct instructions before conflicting evidence or model guesses."""
     head = re.match(r"^(?:please )?" + COMMAND, text)
     if head:
-        # A repair cue introduces a replacement, e.g. "stop, I mean blue".
+        # A cue alone ("cancel that, actually") still ends the call.
+        # With more words, let the tail check catch a retraction such as
+        # "actually don't cancel", and let the dialogue handle repairs.
         repair = head[1] in ("cancel", "stop") and re.match(
-            r" (?:(?:that|sorry|no|wait) )*(?:actually|i mean|i meant|it was|it is|its|instead)\b", text[head.end():])
+            r" (?:(?:that|sorry|no|wait) )*(?:actually|i mean|i meant|it was|it is|its|instead)(?= \w)",
+            text[head.end():])
         if not repair:
             return "end"
     tail = re.search(r"\b" + COMMAND + r"(?: (?:my |the |this )?(?:report|request|call|phone|it))?"
@@ -270,6 +277,10 @@ def requested_fields(text):
     verb_match = re.search(r"\b(?:change|correct|fix|update|edit|replace|redo)\b", text)
     if verb_match and fields:
         suffix = text[verb_match.end():]
+        # "Color of the item" describes one clue. Keep "and the item"
+        # as a separate target, since changing the item resets all clues.
+        suffix = re.sub(rf"\b(?:of|on|for) (?:(?:the|my|this|that|our|an) )?{FIELD_TARGETS['kind']}\b",
+                        " ", suffix)
         for field, base in FIELD_TARGETS.items():
             if re.search(rf"\b(?:my\s+|the\s+)?{base}\b", suffix) and field not in fields:
                 fields.append(field)
@@ -394,7 +405,12 @@ class Call:
         text = normalize(text)
         command = call_command(text)
         if command == "end" or WITHDRAW.search(text) or CONSENT_WITHDRAW.search(text):
-            if self.ref and re.search(r"\bcancel (?:my |the |this )?", text):
+            if self.ref and re.search(r"\bcancel\b", text):
+                # A bare cancel still ends the call. Do not imply that it
+                # also removed the report that staff already received.
+                if re.search(r"\bcancel$", text):
+                    self.intent = self.stage = "end"
+                    return "Your report is still at the desk. Please ask staff to cancel it. Goodbye."
                 self.intent = "staff"
                 if re.search(r"\bcancel (?:my |the |this )?(?:report|request)\b", text):
                     return "I can't cancel an existing request. Please ask staff at the desk. " + self.receipt()

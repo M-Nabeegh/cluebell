@@ -1,5 +1,6 @@
 """Network-isolated dialogue and transport tests. No model weights needed."""
 import unittest
+import base64
 from unittest.mock import patch
 
 from aiohttp import WSServerHandshakeError
@@ -7,7 +8,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from desk import Call, Desk, ITEMS, MODEL, TRAINING
 from replay import headers, SID, KEY, HOST
 from server import Endpoint, FORMAT, Stream, create_app
-from speech import SILENCE
+from speech import FRAME, SILENCE
 
 
 class Dialogues(unittest.TestCase):
@@ -653,6 +654,90 @@ class CallerControl(unittest.TestCase):
             self.assertNotEqual(call.stage, "end", phrase)
             self.assertIsNone(call.ref)
 
+    def test_bare_cancel_explains_existing_report_before_hangup(self):
+        for phrase in ("Cancel", "Please cancel.", "Actually, cancel"):
+            with self.subTest(phrase=phrase):
+                call = self.report()
+                call.respond("yes")
+                reference = call.ref
+                original = self.desk.read(reference)
+                reply = call.respond(phrase).lower()
+                self.assertIn("staff", reply)
+                self.assertIn("cancel", reply)
+                self.assertIn("goodbye", reply)
+                self.assertEqual(call.stage, "end")
+                self.assertEqual(call.ref, reference)
+                self.assertEqual(self.desk.read(reference), original)
+
+    def test_retracted_cancellation_preserves_review(self):
+        for phrase in ("Cancel, no wait, actually don't cancel",
+                       "Stop, actually I don't want to hang up"):
+            with self.subTest(phrase=phrase):
+                call = self.report()
+                original = call.facts.copy()
+                call.respond(phrase)
+                self.assertEqual(call.stage, "review")
+                self.assertEqual(call.facts, original)
+                self.assertEqual(call.last, call.summary)
+                self.assertIsNone(call.ref)
+                call.respond("yes please")
+                self.assertEqual(self.desk.read(call.ref)["reported"], original)
+
+    def test_repair_cue_with_field_context_keeps_call_open(self):
+        for phrase in ("Stop, I meant the location",
+                       "Stop, actually don't change the color"):
+            with self.subTest(phrase=phrase):
+                call = self.report()
+                original = call.facts.copy()
+                call.respond(phrase)
+                self.assertEqual(call.stage, "review")
+                self.assertEqual(call.facts, original)
+                self.assertEqual(call.last, call.summary)
+                self.assertIsNone(call.ref)
+                call.respond("actually at the cafe")
+                self.assertEqual(call.facts["place"], "cafe")
+                self.assertIsNone(call.ref)
+
+    def test_cancellation_without_replacement_is_final(self):
+        for phrase in ("Cancel that, actually", "Please cancel that, actually.",
+                       "Cancel, I mean", "Stop, actually"):
+            with self.subTest(phrase=phrase):
+                call = self.report()
+                call.respond(phrase)
+                self.assertEqual(call.stage, "end")
+                call.respond("yes please")
+                self.assertIsNone(call.ref)
+        self.assertEqual(self.desk.db.execute("SELECT COUNT(*) FROM cases").fetchone()[0], 0)
+
+    def test_item_as_context_preserves_other_clues(self):
+        call = self.report()
+        call.respond("change the color of the item to blue")
+        self.assertEqual(call.stage, "review")
+        self.assertEqual(call.facts, {"kind": "backpack", "color": "blue",
+                                      "mark": "star", "place": "library"})
+        self.assertIsNone(call.ref)
+        call.respond("yes please")
+        self.assertEqual(self.desk.read(call.ref)["possible"], "A08")
+
+    def test_edit_context_and_explicit_targets_are_distinct(self):
+        for phrase, targets in (
+            ("change the color of my item", {"color"}),
+            ("change the pattern on the item", {"mark"}),
+            ("change the color and pattern of the item", {"color", "mark"}),
+            ("change the color and the item", {"color", "kind"}),
+            ("cancel that, actually change the pattern", {"mark"}),
+        ):
+            with self.subTest(phrase=phrase):
+                call = self.report()
+                call.respond(phrase)
+                self.assertEqual(call.disputed, targets)
+                if "kind" in targets:
+                    self.assertEqual(call.facts, {})
+                else:
+                    self.assertEqual(call.facts["kind"], "backpack")
+                    self.assertEqual(call.facts["place"], "library")
+                self.assertIsNone(call.ref)
+
     def test_named_request_after_receipt_requires_staff(self):
         for phrase in ("Cancel my request", "please cancel the report"):
             call = self.report()
@@ -687,3 +772,77 @@ class CallerControl(unittest.TestCase):
         call.respond("I can't remember a star, please hang up")
         self.assertEqual(call.stage, "end")
         self.assertEqual(self.desk.read(call.ref), original)
+
+
+class Sink:
+    async def send_json(self, data):
+        pass
+
+
+class Readback(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.desk = Desk()
+        self.addCleanup(self.desk.close)
+        self.reply = "yes please"
+
+        async def local(method, *args):
+            return SILENCE if method == "say" else self.reply
+
+        self.stream = Stream(Sink(), self.desk, local)
+        self.stream.sid = "synthetic"
+        await self.stream.respond("black backpack moon library")
+        await self.stream.playback
+        self.assertEqual(self.stream.call.stage, "review")
+
+    async def mark(self):
+        await self.stream.handle(dict(event="mark", streamSid="synthetic",
+                                      mark={"name": self.stream.mark}))
+
+    async def feed(self, data):
+        await self.stream.handle(dict(event="media", streamSid="synthetic",
+            media={"track":"inbound", "payload":base64.b64encode(data).decode()}))
+        await self.stream.playback
+
+    def count(self):
+        return self.desk.db.execute("SELECT COUNT(*) FROM cases").fetchone()[0]
+
+    async def early(self, size):
+        audio = bytes(FRAME*5) + SILENCE * 30
+        await self.feed(audio[:size])
+        await self.mark()
+        await self.feed(audio[size:])
+        self.assertEqual(self.count(), 0)
+        self.assertIn("wait until", self.stream.call.last)
+        await self.mark()
+        await self.feed(audio)
+        self.assertEqual(self.count(), 1)
+        self.assertEqual(self.desk.read(self.stream.call.ref)["possible"], "A03")
+
+    async def test_first_frame(self):
+        await self.early(FRAME)
+
+    async def test_second_frame(self):
+        await self.early(2*FRAME)
+
+    async def test_partial_frame(self):
+        await self.early(FRAME//2)
+
+    async def test_correction_still_works(self):
+        self.reply = "actually a star"
+        await self.feed(bytes(FRAME))
+        await self.mark()
+        await self.feed(bytes(FRAME*5) + SILENCE*30)
+        self.assertEqual(self.count(), 0)
+        self.assertEqual(self.stream.call.facts["mark"], "star")
+
+    async def test_quiet_before_mark_allows_prompt_reply(self):
+        await self.feed(SILENCE*10)
+        await self.mark()
+        await self.feed(bytes(FRAME*5) + SILENCE*30)
+        self.assertEqual(self.count(), 1)
+
+    async def test_old_noise_does_not_block_later_consent(self):
+        await self.feed(bytes(FRAME))
+        await self.mark()
+        await self.feed(SILENCE*12 + bytes(FRAME*5) + SILENCE*30)
+        self.assertEqual(self.count(), 1)

@@ -32,7 +32,9 @@ Select **Try it yourself** to type or turn on the microphone. Use headphones and
 
 Try a blue backpack next. Cluebell asks about location first because all three blue bags share the same pattern. “Skip”, “help”, “repeat”, “start over”, “staff” and “cancel” are available. “Staff” requests manual review without connecting a live operator.
 
-If a read-back contains one wrong clue, say “I want to change the color”, “I want to change the location” or “the pattern is wrong”. The console clears and highlights that field; nothing is sent until the replacement is read back and confirmed. For example, say “I want to change the pattern”, then answer “a moon”. “Change the color to blue” remains a one-turn correction. “I don't consent” and “I withdraw my consent” end an unconfirmed call without creating a desk record.
+If a read-back contains one wrong clue, say “I want to change the color”, “I want to change the location” or “the pattern is wrong”. The console clears and highlights that field; nothing is sent until the replacement is read back and confirmed. For example, say “I want to change the pattern”, then answer “a moon”. “Change the color of the item to blue” updates only the color in one turn.
+
+Before confirmation, “cancel”, “I don't consent” and “I withdraw my consent” end the call without creating a desk record. “Cancel that, actually” also ends the call unless the caller adds a correction such as “blue”. After confirmation, saying “cancel” ends the call with a reminder that the report is still at the desk. Ask staff to cancel a filed report.
 
 ## Verify the Twilio integration locally
 
@@ -52,7 +54,7 @@ The replay signs a webhook and WebSocket upgrade with a fixture key. It checks t
 
 ## How the assistant decides
 
-1. [The transport](server.py) uses the Twilio Python SDK to validate signatures and generate `<Connect><Stream>` TwiML. It accepts inbound mono G.711 μ-law at 8 kHz. Speech onset interrupts playback and sends a `clear`. A stale `mark` cannot complete the read-back.
+1. [The transport](server.py) uses the Twilio Python SDK to validate signatures and generate `<Connect><Stream>` TwiML. It accepts inbound mono G.711 μ-law at 8 kHz. Speech onset interrupts playback and sends a `clear`. A stale `mark` cannot complete the read-back. Detecting speech takes three consecutive loud frames. If a playback acknowledgement arrives during those frames, Cluebell still processes a correction. For an early “yes”, it repeats the summary and asks again. The same guard covers a loud frame split across the acknowledgement and recent loud audio in the 160 ms lookback. Brief noise can trigger an extra read-back.
 2. [The speech worker](speech.py) converts audio to 16 kHz PCM for Vosk's bounded English vocabulary. Recognition runs at the end of a turn after 540 ms of quiet or 12 seconds of speech. Piper synthesizes both voices locally at different speaking rates.
 3. [The dialogue engine](desk.py) trains a small naive Bayes intent classifier on synthetic examples at startup. Explicit commands and evidence take precedence. A parser handles contradictions, corrections and uncertainty. No remote language model runs during a call.
 4. For 18 fictional inventory rows, Cluebell chooses the unanswered question with the highest Shannon entropy among compatible items. Only the question goes to the caller. The question order can reveal indirect information about the inventory, so use synthetic data only.
@@ -62,7 +64,7 @@ The replay signs a webhook and WebSocket upgrade with a fixture key. It checks t
 
 The unsigned browser demo is for loopback only. **Never expose demo mode through a proxy.** The separate signed mode serves only the voice webhook and media stream. Its signature checks still need verification against a real Twilio handshake. Signed mode stores canonical fields, a possible item identifier, reference and expiry in local SQLite. Records expire after 24 hours and are pruned on the next save or lookup. Synthetic replay intentionally writes its own local test files.
 
-This single-worker prototype limits sessions to five minutes. Short English descriptions work best. Accents, background noise, unknown words and complex edits can lead to errors. Synthetic tests cannot establish accuracy on human speech. A real service would need privacy and security review, staff authentication, access controls, retention enforcement and testing on actual phone lines.
+This single-worker prototype limits sessions to five minutes. Short English descriptions work best. Accents, background noise, unknown words and complex edits can lead to errors. In synthetic tests the recognizer sometimes heard “Yes, that isn’t correct” as “yes that is correct” and “Guess please” as “yes please”. Adding these phrases to the vocabulary prevented those filings in our test clips. The recognizer can still mistake other words for consent. A playback acknowledgement records the order of messages at the server. It cannot establish exactly what someone heard on a handset. Use fictional details only. Synthetic tests cannot establish accuracy on human speech. A real service would need privacy and security review, staff authentication, access controls, retention enforcement and testing on actual phone lines.
 
 ## Authorship and license
 
